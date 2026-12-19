@@ -1,0 +1,14 @@
+{
+  "routes": [
+    {
+      "listen": "127.0.0.1:8080",
+      "upstream": "https://a.example.com"
+    },
+    {
+      "listen": "127.0.0.1:8081",
+      "upstream": "https://b.example.com",
+      "client_id_env": "B_CLIENT_ID",
+      "client_secret_env": "B_CLIENT_SECRET"
+    }
+  ]
+}
