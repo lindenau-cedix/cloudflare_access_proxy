@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CF Proxy</string>
+    <string name="intro">Services behind Cloudflare Access are exposed on local ports of this device. Anything that talks to http://127.0.0.1:&lt;port&gt; reaches the protected origin without logging in: the proxy adds the Access service token to every request.</string>
+
+    <string name="start">Start</string>
+    <string name="stop">Stop</string>
+    <string name="status_starting">Starting…</string>
+    <string name="status_stopped">Stopped</string>
+    <string name="status_running">Running · %1$d route(s)</string>
+    <string name="status_failed">Could not start: %1$s</string>
+    <string name="error_routes">The routes are not usable.</string>
+    <string name="error_bind">A local port could not be opened.</string>
+    <string name="add_a_route_first">Add a route first.</string>
+
+    <string name="add_route">Add route</string>
+    <string name="edit_route">Edit route</string>
+    <string name="delete_route">Delete route?</string>
+    <string name="delete">Delete</string>
+    <string name="save">Save</string>
+    <string name="check">Check</string>
+    <string name="edit">Edit</string>
+    <string name="no_routes">No routes yet.</string>
+    <string name="token_of">service token %1$s</string>
+    <string name="listen_in_use">%1$s is already used by another route.</string>
+    <string name="invalid_route">The route is not usable.</string>
+    <string name="credentials_required">Client ID and Client Secret are both needed.</string>
+    <string name="secret_unreadable">The stored secret could not be read; enter it again.</string>
+
+    <string name="port_label">Local port</string>
+    <string name="upstream_label">Upstream URL</string>
+    <string name="upstream_hint">https://app.example.com</string>
+    <string name="client_id_label">Client ID</string>
+    <string name="client_secret_label">Client Secret</string>
+
+    <string name="check_title">Check %1$s</string>
+    <string name="checking">Checking…</string>
+
+    <string name="import_routes">Import</string>
+    <string name="export_routes">Export</string>
+    <string name="from_file">From file</string>
+    <string name="import_hint">Paste a routes.json document, or choose a file.</string>
+    <string name="imported">Imported %1$d route(s).</string>
+    <string name="export_warning">The exported file holds the Client Secrets in plain text. Keep it to yourself.</string>
+    <string name="exported">Exported.</string>
+
+    <string name="log_requests">Log every request</string>
+    <string name="log_title">Log</string>
+    <string name="clear">Clear</string>
+    <string name="channel_name">Proxy status</string>
+</resources>
