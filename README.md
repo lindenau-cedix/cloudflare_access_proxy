@@ -78,6 +78,10 @@ It prints the status, whether the answer came from Cloudflare (`cf-ray`) and a v
 - `302` to `cloudflareaccess.com`: the application has no Service Auth policy for this token.
 - `401` with the origin's own body: Access let the request through and the origin refused it. The proxy adds no origin credentials.
 
+## Android
+
+`android/` holds the same proxy as an app. It exposes the protected services on local ports of the phone, keeps the routes on the device with the secrets encrypted, and reads and writes the same `routes.json`. See [android/README.md](android/README.md).
+
 ## What the proxy does to a request
 
 - Adds `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
