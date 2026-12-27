@@ -374,6 +374,50 @@ class RawUpgradeOrigin : Closeable {
     }
 }
 
+/** An origin that completes a WebSocket handshake and then hangs up at once. */
+class HangUpUpgradeOrigin : Closeable {
+
+    private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+    val port: Int get() = server.localPort
+
+    init {
+        thread(isDaemon = true) {
+            while (true) {
+                val socket = try {
+                    server.accept()
+                } catch (e: Exception) {
+                    return@thread
+                }
+                thread(isDaemon = true) connection@{ handle(socket) }
+            }
+        }
+    }
+
+    private fun handle(socket: Socket) {
+        try {
+            val reader = ByteReader(socket.getInputStream())
+            Http.readRequestLine(reader) ?: return
+            val headers = Http.readHeaders(reader)
+            val key = headers.first("Sec-WebSocket-Key") ?: return
+            val digest = MessageDigest.getInstance("SHA-1").digest((key + WS_GUID).toByteArray())
+            val accept = Base64.getEncoder().encodeToString(digest)
+            socket.getOutputStream().write(
+                ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                    "Sec-WebSocket-Accept: $accept\r\n\r\n").toByteArray(),
+            )
+            socket.getOutputStream().flush()
+        } catch (e: Exception) {
+            // The peer hung up.
+        } finally {
+            socket.close()
+        }
+    }
+
+    override fun close() {
+        server.close()
+    }
+}
+
 /**
  * An origin whose first connection answers and then hangs up without saying
  * so; every later connection answers and stays open.

@@ -194,7 +194,11 @@ object Http {
     fun pump(reader: ByteReader, out: OutputStream) {
         val buffer = ByteArray(COPY_BUFFER)
         while (true) {
-            val n = reader.readSome(buffer, 0, buffer.size)
+            val n = try {
+                reader.readSome(buffer, 0, buffer.size)
+            } catch (e: IOException) {
+                return
+            }
             if (n < 0) return
             try {
                 out.write(buffer, 0, n)
