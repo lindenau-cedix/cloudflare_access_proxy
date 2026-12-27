@@ -112,6 +112,48 @@ func TestBuildRoutes(t *testing.T) {
 	}
 }
 
+// A token that was written into the _env field is used as it is: the name
+// cannot be an environment variable, so there is nothing to look up.
+func TestCredentialTakesAValueFromTheEnvField(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	routes, err := buildRoutes([]routeSpec{{
+		listen:          "127.0.0.1:8080",
+		upstream:        "a.example.com",
+		clientIDEnv:     "1a2b3c4d5e6f7a8b.access",
+		clientSecretEnv: secret,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes[0].clientID != "1a2b3c4d5e6f7a8b.access" {
+		t.Errorf("client id = %q, want the value from client_id_env", routes[0].clientID)
+	}
+	if routes[0].secret != secret {
+		t.Errorf("secret = %q, want the value from client_secret_env", routes[0].secret)
+	}
+}
+
+// The environment wins over the value in the field: an existing variable is
+// what was meant.
+func TestCredentialPrefersTheEnvironment(t *testing.T) {
+	t.Setenv("1a2b3c4d5e6f7a8b.access", "from-env.access")
+	t.Setenv("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "from-env")
+
+	routes, err := buildRoutes([]routeSpec{{
+		listen:          "127.0.0.1:8080",
+		upstream:        "a.example.com",
+		clientIDEnv:     "1a2b3c4d5e6f7a8b.access",
+		clientSecretEnv: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes[0].clientID != "from-env.access" || routes[0].secret != "from-env" {
+		t.Errorf("credentials = %q/%q, want the ones from the environment", routes[0].clientID, routes[0].secret)
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {

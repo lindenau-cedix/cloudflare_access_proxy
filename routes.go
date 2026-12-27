@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -100,8 +101,23 @@ func buildRoutes(specs []routeSpec) ([]route, error) {
 	return routes, nil
 }
 
+// An environment variable name is letters, digits and underscores. A Client
+// ID (it ends in .access) and a Client Secret (a long hex string) are values,
+// not names, so they never look like one.
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// secretPattern matches a Client Secret: a long run of hex digits.
+var secretPattern = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
+
 // credential takes a literal value, else the value of the named environment
 // variable, else the value of the default variable.
+//
+// The name in an _env field is looked up in the environment first. If nothing
+// is there and the name cannot be an environment variable name at all, it is
+// the token itself that was written into the wrong field, and it is used as
+// it is: a Client ID ending in .access or a hex secret are the two forms
+// that turn up. A name that could be a variable stays an error, so a typo
+// is reported instead of being sent to Cloudflare as a token.
 func credential(literalName, literal, envName, envVar, fallback string) (string, error) {
 	if literal != "" && envVar != "" {
 		return "", fmt.Errorf("%s and %s are both set; use one", literalName, envName)
@@ -113,10 +129,14 @@ func credential(literalName, literal, envName, envVar, fallback string) (string,
 		envVar = fallback
 	}
 	v := strings.TrimSpace(os.Getenv(envVar))
-	if v == "" {
-		return "", fmt.Errorf("%s is not set", envVar)
+	if v != "" {
+		return v, nil
 	}
-	return v, nil
+	if !envNamePattern.MatchString(envVar) || secretPattern.MatchString(envVar) {
+		log.Printf("NOTE: %s holds a value, not the name of an environment variable; using it as the token", envName)
+		return envVar, nil
+	}
+	return "", fmt.Errorf("%s is not set: export %s, or put the token in %s", envVar, envVar, literalName)
 }
 
 type fileConfig struct {
