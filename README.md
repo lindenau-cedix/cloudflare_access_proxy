@@ -96,13 +96,13 @@ The local port speaks plain HTTP even when the upstream is HTTPS.
 
 ## WebSockets
 
-The proxy forwards the handshake and then tunnels the connection byte for byte; it does not look inside the frames. That works as long as Cloudflare lets the handshake through, which is not always the case:
+The proxy forwards the handshake and then tunnels the connection byte for byte; it does not look inside the frames. When the handshake does not come back as a `101`, the answer is in who refused it:
 
-- The zone must have **WebSockets** switched on (Cloudflare dashboard, *Network* -> *WebSockets*).
-- An **Access application whose destination is a Cloudflare Worker** answers every upgrade request with `403 Forbidden` and an empty body, before it authenticates anyone. Ordinary requests to the same application keep working. Point the Access application at the public hostname instead of the Worker to fix it ([Cloudflare docs issue](https://github.com/cloudflare/cloudflare-docs/issues/31885)).
-- The origin still has to speak WebSocket itself, and it has to let the caller in: a handshake cannot be answered with a redirect to a login page, so an origin that wants a session answers `403` instead.
+- **The edge refused it.** An Access application whose destination is a Cloudflare Worker answers every upgrade request with `403 Forbidden` and an empty body, before it authenticates anyone; ordinary requests to the same application keep working. Point the Access application at the public hostname instead of the Worker to fix it ([Cloudflare docs issue](https://github.com/cloudflare/cloudflare-docs/issues/31885)). The zone must also have **WebSockets** switched on (Cloudflare dashboard, *Network* -> *WebSockets*).
+- **Access refused the path.** A request to a path that another Access application covers — often `/api*` — is answered with Access's own error page (`403`, `Content-Type: text/html`, `Cf-Access-Domain` in the headers) even when the service token is valid. The service token has to be admitted by the policy of the application that covers that path.
+- **The origin refused it.** An origin that wants a session cannot answer a handshake with a redirect to a login page, so it answers `403` instead, usually with an empty body. A service token gets the request past the edge, not past the origin's own login.
 
-A `403` with an empty body on the handshake, while ordinary requests work, is one of the first two. The proxy logs the status of every request it forwards, so `-log-requests` shows what the edge answered.
+The three are told apart by the answer: an empty `403` is the edge or the origin, Access's error page names Access in the title and in the `Cf-Access-*` headers. The proxy logs the status of every request it forwards, so `-log-requests` shows what the upstream answered.
 
 ## Security
 
