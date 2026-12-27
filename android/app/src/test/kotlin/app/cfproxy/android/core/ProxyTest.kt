@@ -314,6 +314,112 @@ class ProxyTest {
         }
     }
 
+    private fun handshake(client: Socket): ByteReader {
+        val key = Base64.getEncoder().encodeToString("0123456789abcdef".toByteArray())
+        client.getOutputStream().write(
+            ("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+                "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n").toByteArray(),
+        )
+        client.getOutputStream().flush()
+        val reader = ByteReader(client.getInputStream())
+        assertEquals(101, Http.readStatusLine(reader).code)
+        Http.readHeaders(reader)
+        readFully(reader, "server-first\n".toByteArray())
+        return reader
+    }
+
+    private fun readFully(reader: ByteReader, expected: ByteArray) {
+        var read = 0
+        while (read < expected.size) {
+            val n = reader.readSome(expected, read, expected.size - read)
+            assertTrue("the tunnel was closed early", n > 0)
+            read += n
+        }
+    }
+
+    private fun roundTrip(client: Socket, reader: ByteReader, message: String) {
+        val bytes = message.toByteArray()
+        client.getOutputStream().write(bytes)
+        client.getOutputStream().flush()
+        val got = ByteArray(bytes.size)
+        var read = 0
+        while (read < got.size) {
+            val n = reader.readSome(got, read, got.size - read)
+            assertTrue("the tunnel was closed while it was idle", n > 0)
+            read += n
+        }
+        assertArrayEquals(bytes, got)
+    }
+
+    @Test
+    fun an_idle_tunnel_outlives_the_request_header_timeout() {
+        val upgradeOrigin = RawUpgradeOrigin()
+        try {
+            val proxy = proxyFor(
+                "http://127.0.0.1:${upgradeOrigin.port}",
+                settings = ProxySettings(headerTimeoutMs = 300),
+            )
+            val client = rawClient(proxy.port)
+            val reader = handshake(client)
+
+            // Quiet for longer than the timeout that guards a request's headers.
+            Thread.sleep(1_000)
+
+            roundTrip(client, reader, "still here")
+            client.close()
+        } finally {
+            upgradeOrigin.close()
+        }
+    }
+
+    @Test
+    fun a_tunnel_is_not_cut_by_the_response_header_timeout() {
+        val upgradeOrigin = RawUpgradeOrigin()
+        try {
+            val proxy = proxyFor(
+                "http://127.0.0.1:${upgradeOrigin.port}",
+                settings = ProxySettings(responseHeaderTimeoutMs = 300),
+            )
+            val client = rawClient(proxy.port)
+            val reader = handshake(client)
+
+            // The origin says nothing for longer than the timeout that guards
+            // the response headers.
+            Thread.sleep(1_000)
+
+            roundTrip(client, reader, "still here")
+            client.close()
+        } finally {
+            upgradeOrigin.close()
+        }
+    }
+
+    @Test
+    fun a_hang_up_from_the_upstream_reaches_the_caller() {
+        val hangUpOrigin = HangUpUpgradeOrigin()
+        try {
+            val proxy = proxyFor("http://127.0.0.1:${hangUpOrigin.port}")
+            val client = Socket("127.0.0.1", proxy.port).apply { soTimeout = 3_000 }
+            val key = Base64.getEncoder().encodeToString("0123456789abcdef".toByteArray())
+            client.getOutputStream().write(
+                ("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+                    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n").toByteArray(),
+            )
+            client.getOutputStream().flush()
+            val reader = ByteReader(client.getInputStream())
+            assertEquals(101, Http.readStatusLine(reader).code)
+            Http.readHeaders(reader)
+
+            // The origin hung up right after the handshake: the caller has to
+            // see the end of the stream instead of waiting for its own timeout.
+            val buffer = ByteArray(64)
+            assertEquals("the caller still sees an open tunnel", -1, reader.readSome(buffer, 0, buffer.size))
+            client.close()
+        } finally {
+            hangUpOrigin.close()
+        }
+    }
+
     @Test
     fun the_upstream_base_path_is_prefixed_and_its_query_is_not_leaked() {
         val proxy = proxyFor("http://127.0.0.1:${edge.port}/api?ignored=1")

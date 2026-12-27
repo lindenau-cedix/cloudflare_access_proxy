@@ -223,7 +223,7 @@ class RouteServer(
                     respond(out, 400, "Bad Request", "cfproxy: malformed request\n")
                     return
                 }
-                if (!forward(line, headers, reader, out, clientHost)) return
+                if (!forward(client, line, headers, reader, out, clientHost)) return
             }
         } catch (e: IOException) {
             // The local caller hung up.
@@ -234,6 +234,7 @@ class RouteServer(
 
     /** Proxies one request; false ends the local connection. */
     private fun forward(
+        client: Socket,
         line: RequestLine,
         requestHeaders: Headers,
         reader: ByteReader,
@@ -242,7 +243,7 @@ class RouteServer(
     ): Boolean {
         val started = System.currentTimeMillis()
         val target = target(line.target)
-        val upgrade = hasToken(requestHeaders.first("Connection"), "upgrade") &&
+        val upgrade = requestHeaders.all("Connection").any { hasToken(it, "upgrade") } &&
             requestHeaders.contains("Upgrade")
         val chunked = isChunked(requestHeaders)
         val length = contentLength(requestHeaders)
@@ -332,6 +333,9 @@ class RouteServer(
             }
 
             val responseHeaders = Sanitize.response(Http.readHeaders(upstream.reader))
+            // That timeout guarded the response headers only. A body may stream
+            // for as long as it likes, and a tunnel has no idle limit at all.
+            upstream.socket.soTimeout = 0
             val head = line.method.equals("HEAD", ignoreCase = true)
             val noBody = head || status.code == 204 || status.code == 304
             val closeDelimited = !noBody && !isChunked(responseHeaders) && contentLength(responseHeaders) == null
@@ -356,7 +360,8 @@ class RouteServer(
             var complete = true
             when {
                 status.code == 101 -> {
-                    tunnel(upstream, reader, out)
+                    tunnel(client, upstream, reader, out)
+                    upstream.close()
                     if (settings.logRequests) logLine(started, clientHost, line, target, 101, 0)
                     return false
                 }
@@ -413,20 +418,34 @@ class RouteServer(
         false
     }
 
-    /** After a 101, both sides speak for themselves until one of them hangs up. */
-    private fun tunnel(upstream: Connection, reader: ByteReader, out: OutputStream) {
+    /**
+     * After a 101, both sides speak for themselves until one of them hangs up.
+     *
+     * Neither socket keeps the timeouts that guard an ordinary request: a quiet
+     * WebSocket is not an idle connection. The end of one direction is passed on
+     * as a half-close instead of tearing the tunnel down, so a caller that stops
+     * sending still receives what the upstream has left to say (and the other way
+     * round).
+     */
+    private fun tunnel(client: Socket, upstream: Connection, reader: ByteReader, out: OutputStream) {
+        client.soTimeout = 0
+        upstream.socket.soTimeout = 0
         upstream.reader.drainBufferedTo(out)
         out.flush()
         val toCaller = Thread {
             Http.pump(upstream.socket.getInputStream(), out)
-            closeQuietly(upstream.socket)
+            // The upstream stopped talking: the caller has to see the end of it.
+            shutdownOutputQuietly(client)
         }
         toCaller.isDaemon = true
         toCaller.start()
         Http.pump(reader, upstream.output)
-        closeQuietly(upstream.socket)
+        // The caller stopped talking: the upstream has to see the end of it.
+        shutdownOutputQuietly(upstream.socket)
         try {
-            toCaller.join(5_000)
+            // Wait for the other direction; cutting it off would lose data the
+            // upstream is still sending.
+            toCaller.join()
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -545,5 +564,14 @@ internal fun closeQuietly(socket: Socket) {
         socket.close()
     } catch (e: IOException) {
         // Already closed.
+    }
+}
+
+/** Ends one direction of a tunnel without cutting the other one off. */
+internal fun shutdownOutputQuietly(socket: Socket) {
+    try {
+        if (!socket.isClosed && !socket.isOutputShutdown) socket.shutdownOutput()
+    } catch (e: IOException) {
+        // Already gone.
     }
 }
