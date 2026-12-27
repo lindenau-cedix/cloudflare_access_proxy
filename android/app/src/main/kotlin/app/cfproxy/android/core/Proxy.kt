@@ -223,7 +223,7 @@ class RouteServer(
                     respond(out, 400, "Bad Request", "cfproxy: malformed request\n")
                     return
                 }
-                if (!forward(line, headers, reader, out, clientHost)) return
+                if (!forward(line, headers, reader, out, client, clientHost)) return
             }
         } catch (e: IOException) {
             // The local caller hung up.
@@ -238,6 +238,7 @@ class RouteServer(
         requestHeaders: Headers,
         reader: ByteReader,
         out: OutputStream,
+        client: Socket,
         clientHost: String,
     ): Boolean {
         val started = System.currentTimeMillis()
@@ -257,7 +258,15 @@ class RouteServer(
             Headers(requestHeaders.entries()), route.upstream.hostHeader, route.clientId, route.clientSecret,
         )
         for (name in HOP_BY_HOP) upstreamHeaders.remove(name)
-        if (upgrade) upstreamHeaders.set("Connection", "Upgrade") else upstreamHeaders.remove("Upgrade")
+        // The protocol switch goes to the upstream as such. A request that
+        // asks for none keeps none: "Connection: Upgrade" on an ordinary
+        // request would cost the upstream its connection pool.
+        if (upgrade) {
+            upstreamHeaders.set("Connection", "Upgrade")
+            upstreamHeaders.set("Upgrade", requestHeaders.first("Upgrade") ?: "websocket")
+        } else {
+            upstreamHeaders.remove("Upgrade")
+        }
 
         var connection: Connection? = null
         var first: StatusLine? = null
@@ -342,7 +351,10 @@ class RouteServer(
             val toCaller = Headers(responseHeaders.entries())
             for (name in HOP_BY_HOP) toCaller.remove(name)
             if (status.code == 101) {
+                // The switch comes back to the caller as it came from the
+                // upstream, so the caller sees the protocol it asked for.
                 toCaller.set("Connection", "Upgrade")
+                responseHeaders.first("Upgrade")?.let { toCaller.set("Upgrade", it) }
             } else {
                 toCaller.remove("Upgrade")
                 if (!keepAlive) toCaller.set("Connection", "close")
@@ -356,6 +368,11 @@ class RouteServer(
             var complete = true
             when {
                 status.code == 101 -> {
+                    // A tunnel has no deadline: a websocket may sit idle for
+                    // minutes. The read timeout that guarded the request
+                    // headers would cut it off.
+                    upstream.socket.soTimeout = 0
+                    client.soTimeout = 0
                     tunnel(upstream, reader, out)
                     if (settings.logRequests) logLine(started, clientHost, line, target, 101, 0)
                     return false

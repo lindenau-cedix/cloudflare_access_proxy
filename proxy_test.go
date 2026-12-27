@@ -572,6 +572,65 @@ func TestWebSocketUpgradeIsTunnelled(t *testing.T) {
 	if v := e.lastSeen().Values(clientIDHeader); len(v) != 1 || v[0] != testClientID {
 		t.Errorf("edge saw %s = %v on the upgrade request, want [%s]", clientIDHeader, v, testClientID)
 	}
+	// The upstream has to see the switch itself, or it answers the
+	// handshake with an ordinary response and the tunnel never opens.
+	seen := e.lastSeen()
+	if v := seen.Values("Connection"); len(v) != 1 || !strings.Contains(strings.ToLower(v[0]), "upgrade") {
+		t.Errorf("edge saw Connection = %v on the upgrade request, want one value with upgrade", v)
+	}
+	if v := seen.Values("Upgrade"); len(v) != 1 || !strings.EqualFold(v[0], "websocket") {
+		t.Errorf("edge saw Upgrade = %v on the upgrade request, want [websocket]", v)
+	}
+}
+
+// An ordinary request must not claim a protocol switch: "Connection:
+// Upgrade" would cost the upstream its connection pool.
+func TestOrdinaryRequestKeepsNoUpgrade(t *testing.T) {
+	o := newOrigin(t)
+	e := newEdge(t, o, "service-auth")
+	p := newProxy(t, e.URL+"/api", testClientID, testSecret)
+
+	resp := do(t, http.MethodGet, p.URL+"/echo", nil, nil)
+	decodeEcho(t, resp)
+
+	seen := e.lastSeen()
+	if v := seen.Values("Upgrade"); len(v) != 0 {
+		t.Errorf("edge saw Upgrade = %v on an ordinary request, want none", v)
+	}
+	if v := seen.Values("Connection"); len(v) != 0 {
+		t.Errorf("edge saw Connection = %v on an ordinary request, want none", v)
+	}
+}
+
+// The switch is carried over even when the caller lists other tokens
+// alongside it.
+func TestUpgradeSurvivesOtherConnectionTokens(t *testing.T) {
+	o := newOrigin(t)
+	e := newEdge(t, o, "service-auth")
+	p := newProxy(t, e.URL+"/api", testClientID, testSecret)
+
+	addr := strings.TrimPrefix(p.URL, "http://")
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: %s\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n"+
+		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", addr)
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("read handshake response: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+	seen := e.lastSeen()
+	if v := seen.Values("Upgrade"); len(v) != 1 || !strings.EqualFold(v[0], "websocket") {
+		t.Errorf("edge saw Upgrade = %v, want [websocket]", v)
+	}
 }
 
 // Request logging must not break upgrades or flushing.

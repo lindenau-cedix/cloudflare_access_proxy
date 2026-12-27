@@ -49,6 +49,7 @@ For more than a couple, or when servers need different service tokens, use a JSO
 - A route without credentials of its own uses `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
 - `client_id_env` and `client_secret_env` name the environment variables to read for that route.
 - `client_id` and `client_secret` hold the values directly. If the file is then readable by other users, the proxy warns at startup; `chmod 600` it.
+- A token that was written into an `_env` field is used as it is, with a note in the log. A Client ID ends in `.access` and a Client Secret is a long hex string; neither can be the name of an environment variable, so there is nothing to look up. A name that *could* be a variable stays an error, so a typo is reported instead of being sent to Cloudflare as a token.
 - `-route` flags are added to the routes from the config file.
 - Unknown fields in the config are rejected, so a typo in a credential name does not pass silently.
 - If any port cannot be bound, nothing starts: no listener is left behind.
@@ -89,14 +90,42 @@ It prints the status, whether the answer came from Cloudflare (`cf-ray`) and a v
 - Drops what a local caller might have sent to interfere: `CF-Access-Client-Id`, `CF-Access-Client-Secret`, `Cf-Access-Jwt-Assertion`, `Cf-Access-Authenticated-User-Email`, the `CF_Authorization` cookie, and `X-Forwarded-For` / `X-Forwarded-Host` / `X-Forwarded-Proto` / `Forwarded`.
 - Drops `Alt-Svc` from responses, so clients are not steered to the edge's own endpoints, which they cannot reach without the token.
 - Passes everything else through unchanged: method, path, query, body, headers, status, redirects (never followed), streaming responses and WebSocket upgrades.
+- Carries a WebSocket handshake over to the upstream as such: `Connection: Upgrade` and `Upgrade: <protocol>` reach the edge, and the `101` comes back with them. A request that asks for no switch gets none, so ordinary requests keep the upstream's connection pool.
 
 The local port speaks plain HTTP even when the upstream is HTTPS.
+
+## WebSockets
+
+The proxy forwards the handshake and then tunnels the connection byte for byte; it does not look inside the frames. That works as long as Cloudflare lets the handshake through, which is not always the case:
+
+- The zone must have **WebSockets** switched on (Cloudflare dashboard, *Network* -> *WebSockets*).
+- An **Access application whose destination is a Cloudflare Worker** answers every upgrade request with `403 Forbidden` and an empty body, before it authenticates anyone. Ordinary requests to the same application keep working. Point the Access application at the public hostname instead of the Worker to fix it ([Cloudflare docs issue](https://github.com/cloudflare/cloudflare-docs/issues/31885)).
+- The origin still has to speak WebSocket itself, and it has to let the caller in: a handshake cannot be answered with a redirect to a login page, so an origin that wants a session answers `403` instead.
+
+A `403` with an empty body on the handshake, while ordinary requests work, is one of the first two. The proxy logs the status of every request it forwards, so `-log-requests` shows what the edge answered.
 
 ## Security
 
 - The local port has no authentication; that is the point. It binds to loopback, and with any other address the proxy logs a warning at startup. Anyone who can reach the port gets the service.
 - The secret is read from the environment and is never logged or put on the command line. If it lives in an `EnvironmentFile`, make that file readable only by the user running the proxy.
 - The proxy adds no credentials for the origin itself. If the origin requires its own token, callers still have to send it.
+
+## Install
+
+`install-cfproxy.sh` puts the proxy on a machine as a systemd service: a system user that runs it, `/etc/cfproxy.env` with the credentials, `/etc/cfproxy/routes.json` with the routes and no secret in them, and a unit that reads the first and points at the second.
+
+    sudo bash install-cfproxy.sh --client-id ID --client-secret SECRET \
+        --upstream https://app.example.com
+
+    sudo bash install-cfproxy.sh --client-id ID --client-secret SECRET \
+        --route 127.0.0.1:8080=https://a.example.com \
+        --route 127.0.0.1:8081=https://b.example.com
+
+    sudo bash install-cfproxy.sh --routes-file routes.json
+
+With `--routes-file` the credentials may sit in the file itself or be named by `client_id_env` / `client_secret_env`; they are moved into the env file, so the JSON the proxy reads never holds a secret. One token for every route gets the two default names; more than one gets a name per route.
+
+The script also does what the README describes by hand, and gets two things right that are easy to get wrong: `/etc/cfproxy.env` is only ever the environment file and never the `-config` file, and it is owned by the user the unit runs as, because systemd reads `EnvironmentFile=` as the `User=` of the unit and not as root.
 
 ## systemd
 

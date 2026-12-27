@@ -105,6 +105,7 @@ func newHandler(r route, s settings) http.Handler {
 			sanitize(pr.Out.Header)
 			pr.Out.Header.Set(clientIDHeader, r.clientID)
 			pr.Out.Header.Set(secretHeader, r.secret)
+			forwardUpgrade(pr.In.Header, pr.Out.Header)
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// The edge advertises its own alternative endpoints (HTTP/3). A
@@ -144,6 +145,41 @@ func sanitize(h http.Header) {
 		h.Del(name)
 	}
 	removeCookie(h, accessCookie)
+}
+
+// forwardUpgrade carries the protocol switch of the inbound request over to
+// the outbound one: a request that asks for a switch has to reach the
+// upstream as such, or the upstream answers the handshake with an ordinary
+// response and the switch never happens.
+//
+// ReverseProxy already puts the upgrade back after it strips the hop-by-hop
+// headers, but the proxy says it out loud, the way a reverse proxy in nginx
+// does with "proxy_http_version 1.1" and "proxy_set_header Upgrade". A
+// request that asks for no switch keeps none: "Connection: Upgrade" on an
+// ordinary request would cost the upstream its connection pool.
+func forwardUpgrade(in, out http.Header) {
+	if !headerHasToken(in, "Connection", "upgrade") {
+		return
+	}
+	proto := strings.TrimSpace(in.Get("Upgrade"))
+	if proto == "" {
+		return
+	}
+	out.Set("Connection", "Upgrade")
+	out.Set("Upgrade", proto)
+}
+
+// headerHasToken reports whether a header carries the given token among its
+// comma-separated values.
+func headerHasToken(h http.Header, name, token string) bool {
+	for _, line := range h.Values(name) {
+		for _, part := range strings.Split(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // removeCookie drops one cookie from every Cookie header and keeps the rest.

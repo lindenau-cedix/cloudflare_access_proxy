@@ -315,6 +315,49 @@ class ProxyTest {
     }
 
     @Test
+    fun an_idle_websocket_survives_the_request_timeout() {
+        val upgradeOrigin = RawUpgradeOrigin()
+        try {
+            // A short timeout on the request headers: the tunnel must not
+            // inherit it, or a websocket that says nothing for a while is
+            // cut off.
+            val proxy = proxyFor(
+                "http://127.0.0.1:${upgradeOrigin.port}",
+                settings = ProxySettings(headerTimeoutMs = 300),
+            )
+            val client = rawClient(proxy.port)
+            val key = Base64.getEncoder().encodeToString("0123456789abcdef".toByteArray())
+            client.getOutputStream().write(
+                ("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+                    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n").toByteArray(),
+            )
+            client.getOutputStream().flush()
+
+            val reader = ByteReader(client.getInputStream())
+            val status = Http.readStatusLine(reader)
+            Http.readHeaders(reader)
+            assertEquals(101, status.code)
+
+            Thread.sleep(800)
+
+            val message = "still here".toByteArray()
+            client.getOutputStream().write(message)
+            client.getOutputStream().flush()
+            val got = ByteArray(message.size)
+            var read = 0
+            while (read < got.size) {
+                val n = reader.readSome(got, read, got.size - read)
+                assertTrue("the tunnel was cut off while it was idle", n > 0)
+                read += n
+            }
+            assertArrayEquals(message, got)
+            client.close()
+        } finally {
+            upgradeOrigin.close()
+        }
+    }
+
+    @Test
     fun the_upstream_base_path_is_prefixed_and_its_query_is_not_leaked() {
         val proxy = proxyFor("http://127.0.0.1:${edge.port}/api?ignored=1")
 
